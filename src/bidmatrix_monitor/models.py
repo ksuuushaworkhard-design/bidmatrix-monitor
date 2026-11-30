@@ -31,6 +31,7 @@ class SearchSettings:
     max_total_results_per_layer: int = 24
     max_total_results_per_market_watch: int = 18
     max_total_results_per_topic: int = 10
+    publication_window_days: int | None = None
 
 
 @dataclass(frozen=True)

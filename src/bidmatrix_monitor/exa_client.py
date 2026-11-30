@@ -4,6 +4,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
@@ -316,6 +317,11 @@ class ExaMonitorClient:
 
         timeout_seconds = _layer_timeout_seconds(settings, layer)
         query = self._build_query(topic, layer)
+        window_days = getattr(settings, "publication_window_days", None)
+        date_filters = {}
+        if window_days:
+            earliest = date.today() - timedelta(days=window_days)
+            date_filters["start_published_date"] = earliest.isoformat()
         query_label = topic.label if layer != "market_watch_recent" else topic.query
         self._pace_requests()
         if self._budget_exceeded():
@@ -344,6 +350,7 @@ class ExaMonitorClient:
                     category=settings.category,
                     num_results=num_results or settings.num_results_per_topic,
                     output_schema=OUTPUT_SCHEMA,
+                    **date_filters,
                     contents={
                         "highlights": {
                             "max_characters": settings.highlight_max_characters,
@@ -353,6 +360,8 @@ class ExaMonitorClient:
                 self._last_query_finished_at = time.monotonic()
                 self._consecutive_blocked_errors = 0
                 items = _items_from_response(response, topic, layer)
+                if window_days:
+                    items = [item for item in items if _published_in_window(item.published_date, earliest, date.today())]
                 duration = round(time.monotonic() - start, 2)
                 self._stats.total_raw_results += len(items)
                 self._layer_result_counts[layer] = self._layer_result_counts.get(layer, 0) + len(items)
@@ -465,6 +474,11 @@ class ExaMonitorClient:
             "Do not return generic filler such as 'supports privacy-safe growth' or 'watch follow-up moves' unless you add specifics. "
             "Every development must answer: what happened, why now, and what BidMatrix can do with it."
         )
+        if getattr(self._config.search, "publication_window_days", None):
+            today = date.today()
+            start = today - timedelta(days=self._config.search.publication_window_days)
+            return (f"{shared} Search layer: {layer}. Return distinct companies with dated announcements "
+                    f"published from {start} through {today}. Exclude older, undated and evergreen pages.")
         if layer == "daily_fresh_signals":
             return (
                 f"{shared} Search layer: daily_fresh_signals. Prioritize content published in the last "
@@ -490,6 +504,13 @@ class ExaMonitorClient:
             "context for market positioning, partner/competitor tracking, or recurring trends. Do not treat "
             "undated evergreen content as daily news. Prefer concrete named signals over abstract thought leadership."
         )
+
+
+def _published_in_window(value: str | None, earliest: date, latest: date) -> bool:
+    try:
+        return earliest <= date.fromisoformat((value or "")[:10]) <= latest
+    except ValueError:
+        return False
 
 
 def _is_cloudflare_block(exc: Exception) -> bool:

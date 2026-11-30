@@ -452,7 +452,7 @@ def test_weekly_email_preview_uses_distinct_companies_for_main_items(monkeypatch
         },
     ]
     (source_dir / "bidmatrix-monitor-2026-09-09-curated.json").write_text(
-        json.dumps({"daily_digest_items": items}),
+        json.dumps({"daily_digest_items": [dict(item, published_date="2026-09-09") for item in items]}),
         encoding="utf-8",
     )
 
@@ -543,6 +543,8 @@ def test_weekly_email_preview_fills_ready_telegram_weekly_digest_to_five(
             },
         ],
     }
+    for item in source_payload["daily_digest_items"]:
+        item["published_date"] = "2026-09-08"
     (source_dir / "bidmatrix-monitor-2026-09-09-curated.json").write_text(
         json.dumps(source_payload),
         encoding="utf-8",
@@ -553,10 +555,10 @@ def test_weekly_email_preview_fills_ready_telegram_weekly_digest_to_five(
         lambda report_dir, days, run_date=None: {
             **_digest(),
             "what_actually_happened": [
-                {"company": "Lifesight", "event": "open-sourced its Horizon forecasting engine.", "source": "adexchanger.com"},
-                {"company": "Unity", "event": "released day-one support for Meta VR Glasses.", "source": "unity.com"},
-                {"company": "AppsFlyer and Branch", "event": "expanded attribution for AI platforms.", "source": "pocketgamer.biz"},
-                {"company": "Google", "event": "added agentic AI capabilities to Meridian.", "source": "marketingdive.com"},
+                {"company": "Lifesight", "date": "2026-09-08", "event": "open-sourced its Horizon forecasting engine.", "url": "https://adexchanger.com/horizon"},
+                {"company": "Unity", "date": "2026-09-08", "event": "released day-one support for Meta VR Glasses.", "url": "https://unity.com/vr"},
+                {"company": "AppsFlyer and Branch", "date": "2026-09-08", "event": "expanded attribution for AI platforms.", "url": "https://pocketgamer.biz/ai"},
+                {"company": "Google", "date": "2026-09-08", "event": "added agentic AI capabilities to Meridian.", "url": "https://marketingdive.com/meridian"},
             ],
             "limited_signal_volume": False,
             "diagnostics": {"weekly_selected_items_count": 4},
@@ -741,6 +743,32 @@ def test_weekly_email_rejects_twelve_day_old_fallback_item() -> None:
     assert weekly_email._pipeline_quality_rank(item, date(2026, 10, 26))[0] == 0
 
 
+def test_weekly_email_does_not_treat_report_date_as_publication_date() -> None:
+    item = {"_weekly_email_source_report_date": "2026-11-30", "score": 10}
+    assert weekly_email._pipeline_quality_rank(item, date(2026, 11, 30))[0] == 0
+
+
+def test_email_reuses_friday_digest_only_while_articles_are_fresh(tmp_path):
+    items = [
+        {"company": company, "event": "released a new measurement tool.", "date": published,
+         "url": f"https://example.com/{company}"}
+        for company, published in [("Fresh", "2026-11-25"), ("Stale", "2026-11-19"), ("Unknown", None)]
+    ]
+    (tmp_path / "bidmatrix-weekly-digest-2026-11-27.json").write_text(json.dumps({"what_actually_happened": items}))
+    result = weekly_email.select_weekly_email_digest(tmp_path, 7, date(2026, 11, 30))
+    assert [item["company"] for item in result["what_actually_happened"]] == ["Fresh"]
+
+
+def test_weekly_search_date_bounds():
+    from bidmatrix_monitor.exa_client import _published_in_window
+
+    first, last = date(2026, 11, 23), date(2026, 11, 30)
+    assert _published_in_window("2026-11-23T08:15:00Z", first, last)
+    assert _published_in_window("2026-11-30", first, last)
+    for value in (None, "unknown", "2026-11-19", "2026-12-01"):
+        assert not _published_in_window(value, first, last)
+
+
 def test_weekly_email_recovers_company_from_generic_topic_subject() -> None:
     item = {
         "company_or_topic": "AI Creative Automation",
@@ -878,7 +906,7 @@ def test_weekly_email_fills_priority_shortfall_with_strong_industry_news(monkeyp
         },
     ]
     report_path = tmp_path / "bidmatrix-monitor-2026-09-21-curated.json"
-    report_path.write_text(json.dumps({"daily_digest_items": selected_items}), encoding="utf-8")
+    report_path.write_text(json.dumps({"daily_digest_items": [dict(item, published_date="2026-09-21") for item in selected_items]}), encoding="utf-8")
 
     result = weekly_email._prefer_pipeline_selected_digest_items(
         _digest(), tmp_path, 7, date(2026, 9, 21)
@@ -1564,7 +1592,8 @@ def test_weekly_email_test_run_can_refresh_source_report_without_delivery(
         search=SimpleNamespace(max_age_hours=24),
     )
     fake_client = SimpleNamespace(print_collection_summary=lambda: calls.append("print_collection_summary"))
-    fake_report = SimpleNamespace(diagnostics={"selected_digest_items_count": 5})
+    fake_report = SimpleNamespace(run_date=date(2026, 8, 31), diagnostics={"selected_digest_items_count": 5})
+    monkeypatch.setattr(cli_module, "select_weekly_email_digest", lambda *_: {"item_count": 5})
 
     def fail_delivery(*args, **kwargs):
         raise AssertionError("weekly email source refresh must not call Telegram delivery")
@@ -1608,10 +1637,10 @@ def test_weekly_email_test_run_can_refresh_source_report_without_delivery(
 
     output = capsys.readouterr().out
     assert calls == ["print_collection_summary", "email_test_run"]
-    assert seen["max_age_hours"] == 720
+    assert seen["max_age_hours"] == 168
     assert fake_config.search.max_age_hours == 24
     assert "WEEKLY_EMAIL_SOURCE_REFRESH_STARTED" in output
-    assert "lookback_hours=720" in output
+    assert "lookback_hours=168" in output
     assert "WEEKLY_EMAIL_SOURCE_REFRESH_WRITTEN" in output
     assert "WEEKLY_EMAIL_TEST_RUN_FINISHED mode=dry_run" in output
 
@@ -1634,15 +1663,16 @@ def test_weekly_email_source_config_uses_wider_search_without_mutating_daily_con
 
     weekly_config = cli_module._weekly_email_source_config(config, days=7)
 
-    assert weekly_config.search.max_age_hours == 720
+    assert weekly_config.search.max_age_hours == 168
+    assert weekly_config.search.publication_window_days == 7
     assert weekly_config.search.num_results_per_topic == 10
     assert weekly_config.search.max_total_results_per_topic == 14
     assert weekly_config.search.max_total_results_per_layer == 60
-    assert weekly_config.search.max_strategic_background_queries == 5
+    assert weekly_config.search.max_strategic_background_queries == 0
     assert weekly_config.search.max_market_watch_queries == 7
     assert weekly_config.search.max_results_per_market_watch_query == 7
     assert weekly_config.search.max_total_results_per_market_watch == 35
-    assert weekly_config.search.daily_total_budget_seconds == 420
+    assert weekly_config.search.daily_total_budget_seconds == 1200
     assert weekly_config.outputs.daily_digest_target == 5
     assert config.search.max_age_hours == 24
     assert config.search.num_results_per_topic == 8
@@ -1658,7 +1688,7 @@ def test_weekly_email_source_refresh_expands_market_watch_when_digest_is_thin(mo
         {"title": "Fifth weekly source", "url": "https://example.com/five"},
     ]
     report = SimpleNamespace(
-        diagnostics={"selected_digest_items_count": 1},
+        diagnostics={"selected_digest_items_count": 5},
         raw_items=[base_item],
         items=[],
         exa_errors=[],
@@ -1688,7 +1718,7 @@ def test_weekly_email_source_refresh_expands_market_watch_when_digest_is_thin(mo
 
     monkeypatch.setattr(cli_module, "build_report", fake_build_report)
 
-    expanded = cli_module._expand_weekly_email_source_report_if_needed(report, FakeClient(), SimpleNamespace())
+    expanded = cli_module._expand_weekly_email_source_report_if_needed(report, FakeClient(), SimpleNamespace(), 2)
 
     assert client_calls == ["should_run_market_watch_recent", "search_market_watch_recent"]
     assert expanded.diagnostics["selected_digest_items_count"] == 5
@@ -1706,7 +1736,7 @@ def test_weekly_email_source_refresh_does_not_expand_when_digest_has_enough_item
         def should_run_market_watch_recent(self):
             raise AssertionError("market watch should not run when weekly email already has enough items")
 
-    assert cli_module._expand_weekly_email_source_report_if_needed(report, FakeClient(), SimpleNamespace()) is report
+    assert cli_module._expand_weekly_email_source_report_if_needed(report, FakeClient(), SimpleNamespace(), 5) is report
 
 
 def test_weekly_email_github_workflow_runs_monday_morning_moscow_without_telegram() -> None:
