@@ -16,9 +16,11 @@ from .marketing_insights_radar import build_marketing_insights_radar_preview
 from .render import write_report
 from .weekly import build_weekly_digest, write_weekly_digest
 from .weekly_email import (
+    WEEKLY_EMAIL_TARGET_ITEMS,
     WeeklyEmailError,
     build_and_send_weekly_email_test_run,
     build_weekly_email_preview,
+    select_weekly_email_digest,
     send_weekly_email_test,
 )
 
@@ -355,8 +357,19 @@ def _refresh_weekly_email_source_report(config, report_dir: Path, days: int = 7,
     lookback_hours = getattr(getattr(weekly_config, "search", None), "max_age_hours", None)
     print(f"WEEKLY_EMAIL_SOURCE_REFRESH_STARTED lookback_hours={lookback_hours}")
     report, client = _build_daily_report(weekly_config, debug_exa=debug_exa)
-    report = _expand_weekly_email_source_report_if_needed(report, client, weekly_config)
     markdown_path, json_path, curated_json_path = write_report(report, report_dir)
+    digest = select_weekly_email_digest(report_dir, days, report.run_date)
+    expanded = _expand_weekly_email_source_report_if_needed(report, client, weekly_config, digest["item_count"])
+    if expanded is not report:
+        write_report(expanded, report_dir)
+        expanded_digest = select_weekly_email_digest(report_dir, days, report.run_date)
+        if expanded_digest["item_count"] >= digest["item_count"]:
+            report = expanded
+            digest = expanded_digest
+        else:
+            # Re-ranking an expanded pool must not shrink the actual newsletter.
+            write_report(report, report_dir)
+    print(f"WEEKLY_EMAIL_SELECTION_FINAL eligible_email_items={digest['item_count']} target={WEEKLY_EMAIL_TARGET_ITEMS}")
     audit_json_path = write_daily_audit_report(report, report_dir)
     print(f"Wrote {markdown_path}")
     print(f"Wrote {json_path}")
@@ -370,9 +383,9 @@ def _refresh_weekly_email_source_report(config, report_dir: Path, days: int = 7,
     _print_pipeline_state(report.diagnostics)
 
 
-def _expand_weekly_email_source_report_if_needed(report, client, config):
-    selected_count = int(report.diagnostics.get("selected_digest_items_count", 0) or 0)
-    target_count = 5
+def _expand_weekly_email_source_report_if_needed(report, client, config, selected_count):
+    target_count = WEEKLY_EMAIL_TARGET_ITEMS
+    print(f"WEEKLY_EMAIL_SELECTION_BEFORE_BACKFILL daily_cards={report.diagnostics.get('selected_digest_items_count', 0)} eligible_email_items={selected_count} target={target_count}")
     if selected_count >= target_count:
         return report
     if not client.should_run_market_watch_recent():
@@ -410,12 +423,8 @@ def _weekly_email_source_config(config, days: int):
     if search is None:
         return config
 
-    # The weekly email prefers the last seven days, but keeps a trusted 30-day
-    # reserve so a quiet week can still produce five useful, distinct moves.
-    weekly_hours = max(30 * 24, max(1, int(days)) * 24)
-    current_hours = getattr(search, "max_age_hours", None)
-    if current_hours is not None:
-        weekly_hours = max(weekly_hours, int(current_hours))
+    weekly_days = min(7, max(1, int(days)))
+    weekly_hours = weekly_days * 24
 
     outputs = getattr(config, "outputs", None)
 
@@ -423,14 +432,17 @@ def _weekly_email_source_config(config, days: int):
         weekly_search = replace(
             search,
             max_age_hours=weekly_hours,
+            publication_window_days=weekly_days,
+            request_timeout_seconds=max(search.request_timeout_seconds, 60),
+            market_watch_timeout_seconds=max(search.market_watch_timeout_seconds, 45),
             num_results_per_topic=max(int(getattr(search, "num_results_per_topic", 8)), 10),
             max_total_results_per_topic=max(int(getattr(search, "max_total_results_per_topic", 10)), 14),
             max_total_results_per_layer=max(int(getattr(search, "max_total_results_per_layer", 24)), 60),
-            max_strategic_background_queries=max(int(getattr(search, "max_strategic_background_queries", 3)), 5),
+            max_strategic_background_queries=0,
             max_market_watch_queries=max(int(getattr(search, "max_market_watch_queries", 7)), 7),
             max_results_per_market_watch_query=max(int(getattr(search, "max_results_per_market_watch_query", 5)), 7),
             max_total_results_per_market_watch=max(int(getattr(search, "max_total_results_per_market_watch", 18)), 35),
-            daily_total_budget_seconds=max(int(getattr(search, "daily_total_budget_seconds", 240)), 420),
+            daily_total_budget_seconds=max(int(getattr(search, "daily_total_budget_seconds", 240)), 1200),
         )
         if is_dataclass(outputs):
             return replace(
@@ -448,12 +460,13 @@ def _weekly_email_source_config(config, days: int):
 
     search_values = dict(vars(search))
     search_values["max_age_hours"] = weekly_hours
+    search_values["publication_window_days"] = weekly_days
+    search_values["request_timeout_seconds"] = max(int(search_values.get("request_timeout_seconds", 30)), 60)
+    search_values["market_watch_timeout_seconds"] = max(int(search_values.get("market_watch_timeout_seconds", 12)), 45)
     search_values["num_results_per_topic"] = max(int(search_values.get("num_results_per_topic", 8)), 10)
     search_values["max_total_results_per_topic"] = max(int(search_values.get("max_total_results_per_topic", 10)), 14)
     search_values["max_total_results_per_layer"] = max(int(search_values.get("max_total_results_per_layer", 24)), 60)
-    search_values["max_strategic_background_queries"] = max(
-        int(search_values.get("max_strategic_background_queries", 3)), 5
-    )
+    search_values["max_strategic_background_queries"] = 0
     search_values["max_market_watch_queries"] = max(int(search_values.get("max_market_watch_queries", 7)), 7)
     search_values["max_results_per_market_watch_query"] = max(
         int(search_values.get("max_results_per_market_watch_query", 5)), 7
@@ -461,7 +474,7 @@ def _weekly_email_source_config(config, days: int):
     search_values["max_total_results_per_market_watch"] = max(
         int(search_values.get("max_total_results_per_market_watch", 18)), 35
     )
-    search_values["daily_total_budget_seconds"] = max(int(search_values.get("daily_total_budget_seconds", 240)), 420)
+    search_values["daily_total_budget_seconds"] = max(int(search_values.get("daily_total_budget_seconds", 240)), 1200)
     config_values = dict(vars(config))
     config_values["search"] = SimpleNamespace(**search_values)
     if outputs is not None:

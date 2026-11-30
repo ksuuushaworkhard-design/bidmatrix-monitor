@@ -56,7 +56,7 @@ jobs:
               while IFS= read -r report; do
                 cp "$report" reports/
                 restored=$((restored + 1))
-              done < <(find "$run_dir" -type f -name 'bidmatrix-monitor-*-curated.json')
+              done < <(find "$run_dir" -type f \( -name 'bidmatrix-monitor-*-curated.json' -o -name 'bidmatrix-weekly-digest-*.json' \))
             fi
           done < <(gh run list --workflow market-brief.yml --branch main --status success --limit 8 --json databaseId --jq '.[].databaseId')
           echo "WEEKLY_EMAIL_REPORT_CACHE_RESTORED files=$restored"

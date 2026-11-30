@@ -63,18 +63,7 @@ def build_weekly_email_preview(
     output_date = run_date or date.today()
 
     digest_source_dir = Path(source_report_dir) if source_report_dir else output_dir
-    digest = build_weekly_digest(digest_source_dir, days, run_date=output_date)
-    if len(_top_items(digest)) < WEEKLY_EMAIL_TARGET_ITEMS:
-        digest = _prefer_pipeline_selected_digest_items(
-            digest,
-            digest_source_dir,
-            max(days, WEEKLY_EMAIL_FALLBACK_DAYS),
-            output_date,
-        )
-    else:
-        diagnostics = dict(digest.get("diagnostics") or {})
-        diagnostics["weekly_email_selection_source"] = "weekly_digest"
-        digest = {**digest, "diagnostics": diagnostics}
+    digest = select_weekly_email_digest(digest_source_dir, days, output_date)
     digest = {
         **digest,
         "run_date": output_date.isoformat(),
@@ -94,6 +83,54 @@ def build_weekly_email_preview(
     text_path.write_text(render_weekly_email_text(digest), encoding="utf-8")
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return html_path, text_path, manifest_path, digest
+
+
+def select_weekly_email_digest(digest_source_dir: Path, days: int, output_date: date) -> dict[str, Any]:
+    digest = build_weekly_digest(digest_source_dir, days, run_date=output_date)
+    if len(_top_items(digest)) < WEEKLY_EMAIL_TARGET_ITEMS:
+        archived = _recent_telegram_developments(digest_source_dir, output_date)
+        if archived:
+            combined = _merge_distinct_developments(_top_items(digest), archived)
+            digest = {
+                **digest,
+                "what_actually_happened": combined,
+                "week_in_one_line": _email_week_in_one_line(combined),
+                "limited_signal_volume": len(combined) < WEEKLY_EMAIL_MINIMUM_EXTERNAL_ITEMS,
+                "why_it_matters_for_bidmatrix": _unique_text([item.get("why_it_matters") or "" for item in combined])[:2],
+            }
+    if len(_top_items(digest)) < WEEKLY_EMAIL_TARGET_ITEMS:
+        digest = _prefer_pipeline_selected_digest_items(
+            digest,
+            digest_source_dir,
+            max(days, WEEKLY_EMAIL_FALLBACK_DAYS),
+            output_date,
+        )
+    else:
+        diagnostics = dict(digest.get("diagnostics") or {})
+        diagnostics["weekly_email_selection_source"] = "weekly_digest"
+        digest = {**digest, "diagnostics": diagnostics}
+    return {**digest, "item_count": len(_top_items(digest))}
+
+
+def _recent_telegram_developments(report_dir: Path, output_date: date) -> list[dict[str, Any]]:
+    cutoff = output_date - timedelta(days=WEEKLY_EMAIL_FALLBACK_DAYS)
+    items = []
+    for path in sorted(report_dir.glob("bidmatrix-weekly-digest-*.json"), reverse=True):
+        try:
+            edition = date.fromisoformat(path.stem.removeprefix("bidmatrix-weekly-digest-"))
+            if not cutoff <= edition <= output_date:
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        for item in data.get("what_actually_happened") or []:
+            if not isinstance(item, dict) or not item.get("company") or not item.get("event"):
+                continue
+            url = urlparse(str(item.get("url") or ""))
+            published = _pipeline_item_date({"published_date": item.get("date")})
+            if url.scheme in {"https", "http"} and url.hostname and published and cutoff <= published <= output_date:
+                items.append(item)
+    return items
 
 
 def build_weekly_email_manifest(
@@ -157,6 +194,7 @@ def _prefer_pipeline_selected_digest_items(
         if _is_quality_fallback_item(item) and _pipeline_quality_rank(item, output_date)[0] > 0
     ]
     quality_items.sort(key=lambda item: _pipeline_quality_rank(item, output_date), reverse=True)
+    quality_items = _dedupe_pipeline_items(quality_items)
     priority_items = _distinct_pipeline_company_items(_priority_pipeline_company_items(quality_items))
     fallback_items = _quality_fallback_pipeline_items(quality_items, priority_items)
     selected_items = _distinct_pipeline_company_items(priority_items + fallback_items)[:WEEKLY_EMAIL_TARGET_ITEMS]
@@ -174,8 +212,8 @@ def _prefer_pipeline_selected_digest_items(
         )
         return {**digest, "diagnostics": diagnostics}
 
-    if len(developments) < WEEKLY_EMAIL_TARGET_ITEMS:
-        developments = _merge_distinct_developments(_top_items(digest), developments)
+    telegram_items = [item for item in _top_items(digest) if item.get("date") and item.get("url")]
+    developments = _merge_distinct_developments(telegram_items, developments)
 
     diagnostics = dict(digest.get("diagnostics") or {})
     diagnostics.update(
@@ -255,7 +293,7 @@ def _load_pipeline_selected_items(report_dir: Path, days: int, output_date: date
                     enriched.setdefault("_weekly_email_source_report_date", report_date.isoformat())
                     enriched.setdefault("_weekly_email_source_section", key)
                     selected.append(enriched)
-    return _dedupe_pipeline_items(selected)
+    return selected
 
 
 def _date_from_daily_curated_filename(path: Path) -> date | None:
@@ -362,7 +400,7 @@ def _pipeline_quality_rank(item: dict[str, Any], output_date: date) -> tuple[int
 
 
 def _pipeline_item_date(item: dict[str, Any]) -> date | None:
-    value = str(item.get("published_date") or item.get("_weekly_email_source_report_date") or "").strip()
+    value = str(item.get("published_date") or "").strip()
     try:
         return date.fromisoformat(value[:10])
     except ValueError:
