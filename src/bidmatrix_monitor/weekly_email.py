@@ -87,8 +87,18 @@ def build_weekly_email_preview(
 
 def select_weekly_email_digest(digest_source_dir: Path, days: int, output_date: date) -> dict[str, Any]:
     digest = build_weekly_digest(digest_source_dir, days, run_date=output_date)
+    public = _env_flag("WEEKLY_EMAIL_PUBLIC_LAUNCH")
+    if public:
+        path = Path(__file__).resolve().parents[2] / "config" / "public_editions" / f"{output_date}.json"
+        picks = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        picks = [item for item in picks if item.get("url", "").startswith("https://")
+                 and _pipeline_quality_rank({"published_date": item.get("date")}, output_date)[0]]
+        digest = {**digest, "what_actually_happened": _merge_distinct_developments(
+            [item for item in picks if not _mentions_competitor(item)], _top_items(digest))}
     if len(_top_items(digest)) < WEEKLY_EMAIL_TARGET_ITEMS:
         archived = _recent_telegram_developments(digest_source_dir, output_date)
+        if public:
+            archived = [item for item in archived if not _mentions_competitor(item)]
         if archived:
             combined = _merge_distinct_developments(_top_items(digest), archived)
             digest = {
@@ -109,7 +119,12 @@ def select_weekly_email_digest(digest_source_dir: Path, days: int, output_date: 
         diagnostics = dict(digest.get("diagnostics") or {})
         diagnostics["weekly_email_selection_source"] = "weekly_digest"
         digest = {**digest, "diagnostics": diagnostics}
-    return {**digest, "item_count": len(_top_items(digest))}
+    final = _top_items(digest)
+    if public:
+        digest.update(what_actually_happened=final, week_in_one_line=_email_week_in_one_line(final),
+                      why_it_matters_for_bidmatrix=[item["why_it_matters"] for item in final if item.get("why_it_matters")],
+                      limited_signal_volume=len(final) < WEEKLY_EMAIL_MINIMUM_EXTERNAL_ITEMS)
+    return {**digest, "item_count": len(final)}
 
 
 def _recent_telegram_developments(report_dir: Path, output_date: date) -> list[dict[str, Any]]:
@@ -192,6 +207,7 @@ def _prefer_pipeline_selected_digest_items(
         item
         for item in pipeline_items
         if _is_quality_fallback_item(item) and _pipeline_quality_rank(item, output_date)[0] > 0
+        and not (_env_flag("WEEKLY_EMAIL_PUBLIC_LAUNCH") and _mentions_competitor(item))
     ]
     quality_items.sort(key=lambda item: _pipeline_quality_rank(item, output_date), reverse=True)
     quality_items = _dedupe_pipeline_items(quality_items)
@@ -699,6 +715,8 @@ def send_weekly_email_test(
 
 
 def _weekly_email_send_skip_reason(manifest: dict[str, Any]) -> str | None:
+    if _env_flag("WEEKLY_EMAIL_PUBLIC_LAUNCH") and any(_mentions_competitor(item) for item in manifest.get("selected_items", [])):
+        return "public_competitor_story"
     if bool(manifest.get("send_approval_enforced")) and not bool(manifest.get("approved")):
         return "approval_required"
     items_count = _int_value(manifest.get("items_count"))
@@ -895,7 +913,24 @@ def _item_html(item: dict[str, Any], index: int, run_date: str) -> str:
 
 def _top_items(digest: dict[str, Any]) -> list[dict[str, Any]]:
     items = digest.get("what_actually_happened") or []
-    return _distinct_company_items([item for item in items if isinstance(item, dict)])
+    public = _env_flag("WEEKLY_EMAIL_PUBLIC_LAUNCH")
+    return _distinct_company_items([item for item in items if isinstance(item, dict)
+                                    and not (public and _mentions_competitor(item))])
+
+
+@lru_cache(maxsize=1)
+def _competitor_pattern() -> re.Pattern:
+    path = Path(__file__).resolve().parents[2] / "config" / "tracked_competitors.json"
+    names = json.loads(path.read_text(encoding="utf-8"))
+    variants = [r"[\W_]*".join(map(re.escape, re.findall(r"\w+", name))) for name in [*names, "Trade Desk"]]
+    return re.compile(r"(?<![a-z0-9])(?:" + "|".join(variants + ["TTD"]) + r")(?![a-z0-9])", re.I)
+
+
+def _mentions_competitor(item: dict[str, Any]) -> bool:
+    fields = ("company", "company_or_topic", "mentioned_companies", "title", "source_title", "event", "summary",
+              "what_happened", "why_it_matters", "market_context", "why_it_matters_for_bidmatrix",
+              "content_angle", "bidmatrix_angle", "pr_angle", "watch", "url", "source", "source_url", "source_domain")
+    return any(_competitor_pattern().search(str(item.get(key) or "")) for key in fields)
 
 
 def _distinct_company_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
