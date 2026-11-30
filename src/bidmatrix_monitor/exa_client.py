@@ -477,6 +477,10 @@ class ExaMonitorClient:
         if getattr(self._config.search, "publication_window_days", None):
             today = date.today()
             start = today - timedelta(days=self._config.search.publication_window_days)
+            if os.environ.get("WEEKLY_EMAIL_PUBLIC_LAUNCH", "").lower() in {"1", "true", "yes", "on"}:
+                shared += (" For this public newsletter, exclude these companies as subjects or partners: "
+                           + ", ".join(tracking.competitors) + ". Look for publisher, measurement, retail media, "
+                           "platform and industry research announcements instead.")
             return (f"{shared} Search layer: {layer}. Return distinct companies with dated announcements "
                     f"published from {start} through {today}. Exclude older, undated and evergreen pages.")
         if layer == "daily_fresh_signals":

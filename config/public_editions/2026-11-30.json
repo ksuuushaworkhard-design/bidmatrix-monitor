@@ -1,0 +1,47 @@
+[
+  {
+    "company": "Amazon Ads",
+    "date": "2026-11-26",
+    "url": "https://advertising.amazon.com/resources/whats-new/unboxed-2026-responsive-ecommerce-creative",
+    "source": "advertising.amazon.com",
+    "event": "Amazon Ads added in-banner video and multi-image carousels to its Responsive eCommerce Creative formats.",
+    "why_it_matters": "A display placement can now show a product in use rather than relying on a single image.",
+    "content_angle": "Test video against a static version for the same product and audience. Compare purchases, not just clicks."
+  },
+  {
+    "company": "DoubleVerify",
+    "date": "2026-11-24",
+    "url": "https://doubleverify.com/blog/web/verify/ai-bots-alert-shopping-ai-agents-are-redefining-agentic-traffic",
+    "source": "doubleverify.com",
+    "event": "DoubleVerify reported that automated browsing in its observations tripled in a month as shopping agents became more active.",
+    "why_it_matters": "A surge in visits during a sale may include software comparing products, not just people considering a purchase.",
+    "content_angle": "Separate known automated visits from human sessions before interpreting changes in conversion rate."
+  },
+  {
+    "company": "DAIVID",
+    "date": "2026-11-24",
+    "url": "https://blog.daivid.co/2026/11/24/daivid-and-mass-analytics-combine-creative-and-media-intelligence-in-new-always-on-mmm-integration/",
+    "source": "blog.daivid.co",
+    "event": "DAIVID integrated its creative scores into MASS Analytics' marketing mix models. New ads can now be scored as each model refreshes.",
+    "why_it_matters": "A change in sales attributed to a channel may coincide with a stronger or weaker ad running there.",
+    "content_angle": "Record when creative changes go live. Compare channel estimates with and without creative scores before reallocating spend."
+  },
+  {
+    "company": "SRI",
+    "date": "2026-11-25",
+    "url": "https://www.sri-france.org/2026/11/25/financement-des-medias-numeriques-le-role-essentiel-des-dispositifs-de-mesure-et-dactivation-publicitaires/",
+    "source": "sri-france.org",
+    "event": "SRI published a study by darwill on how French digital publishers use measurement and activation tools to monetize their inventory.",
+    "why_it_matters": "The study distinguishes targeting from other uses of these tools, including frequency control, fraud checks and viewability measurement.",
+    "content_angle": "When evaluating publisher inventory, ask which checks remain available when audience targeting is switched off."
+  },
+  {
+    "company": "Digiday Research",
+    "date": "2026-11-23",
+    "url": "https://digiday.com/marketing/d-research-brands-holiday-marketing-tactics-shift-in-2026/",
+    "source": "digiday.com",
+    "event": "Digiday Research found that 45% of surveyed brand and retail professionals planned to use streaming or CTV ads this holiday season, compared with 23% a year earlier.",
+    "why_it_matters": "The survey of 90 professionals measures intended use, not actual spending or campaign returns.",
+    "content_angle": "Use the finding to inform a seasonal test. Measure incremental reach against your existing video buy before expanding it."
+  }
+]

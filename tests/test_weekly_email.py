@@ -748,6 +748,29 @@ def test_weekly_email_does_not_treat_report_date_as_publication_date() -> None:
     assert weekly_email._pipeline_quality_rank(item, date(2026, 11, 30))[0] == 0
 
 
+def test_public_email_rejects_competitor_as_partner_or_source(monkeypatch):
+    items = [
+        {"company": "Samba", "event": "Samba and OpenX announced a partnership."},
+        {"company": "TTD", "event": "Announced new targeting."},
+        {"company": "Platform", "url": "https://www.thetradedesk.com/press-room/update"},
+        {"company": "DAIVID", "event": "Integrated creative scores into marketing mix models."},
+    ]
+    monkeypatch.setenv("WEEKLY_EMAIL_PUBLIC_LAUNCH", "true")
+    assert weekly_email._top_items({"what_actually_happened": items}) == items[-1:]
+    assert weekly_email._weekly_email_send_skip_reason({"selected_items": items}) == "public_competitor_story"
+    monkeypatch.delenv("WEEKLY_EMAIL_PUBLIC_LAUNCH")
+    assert weekly_email._top_items({"what_actually_happened": items}) == items
+
+
+def test_reviewed_public_edition_only_applies_to_its_date(monkeypatch, tmp_path):
+    monkeypatch.setenv("WEEKLY_EMAIL_PUBLIC_LAUNCH", "true")
+    current = weekly_email.build_weekly_email_preview(tmp_path, run_date=date(2026, 11, 30))[3]["email_preview"]
+    assert current["items_count"] == 5 and current["external_send_ready"]
+    assert len({item["source"] for item in current["selected_items"]}) == 5
+    assert not any(weekly_email._mentions_competitor(item) for item in current["selected_items"])
+    assert not weekly_email.select_weekly_email_digest(tmp_path, 7, date(2026, 12, 7))["item_count"]
+
+
 def test_email_reuses_friday_digest_only_while_articles_are_fresh(tmp_path):
     items = [
         {"company": company, "event": "released a new measurement tool.", "date": published,
