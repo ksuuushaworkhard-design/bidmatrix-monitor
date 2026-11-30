@@ -639,6 +639,11 @@ def _looks_like_topic_company(value: str) -> bool:
 def _event_line(item: dict[str, Any], company: str) -> str:
     what_happened = str(item.get("what_happened", "")).strip()
     if what_happened:
+        # A compact source headline reads better than half of a long opening sentence.
+        first = re.split(r"(?<=[.!?])\s+(?=[A-Z])", what_happened, maxsplit=1)[0]
+        headline = str(item.get("source_title") or item.get("title") or "").strip()
+        if len(first) > 160 and 25 <= len(headline) <= 160 and headline.lower().startswith(company.lower() + " "):
+            return headline if headline.endswith((".", "?", "!")) else headline + "."
         return _plain_sentence(what_happened, 160)
     title = str(item.get("title", "")).lower()
     summary = str(item.get("summary", "")).strip()
